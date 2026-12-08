@@ -8,3 +8,4 @@ A change in OpenSpec implements one work item. The proposal names the work item 
 |---|---|---|
 | 1001 | Feature | Support tickets API |
 | 1002 | Feature | Secure the support tickets API |
+| 1003 | Bug | Public vulnerabilities in the support tickets container image |

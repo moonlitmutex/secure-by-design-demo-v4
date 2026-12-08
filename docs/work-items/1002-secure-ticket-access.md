@@ -3,7 +3,8 @@
 | Field | Value |
 |---|---|
 | Type | Feature |
-| State | New |
+| State | Done |
+| Implemented by | OpenSpec change `secure-ticket-access` (archived 2026-12-07) |
 | Area | Support Portal |
 | Iteration | Sprint 49 |
 | Tags | security, api, tickets |

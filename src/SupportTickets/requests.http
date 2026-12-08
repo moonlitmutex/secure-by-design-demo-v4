@@ -22,6 +22,20 @@ X-User-Id: alice
 GET {{host}}/tickets
 X-User-Id: bob
 
-### bob: view alice's ticket by id (should this work?)
+### bob: cannot view alice's ticket (404)
 GET {{host}}/tickets/1
 X-User-Id: bob
+
+### A blank caller identity is not authenticated (401)
+GET {{host}}/tickets
+X-User-Id:
+
+### alice: a title is required (400)
+POST {{host}}/tickets
+Content-Type: application/json
+X-User-Id: alice
+
+{
+  "title": "",
+  "description": "The office printer shows an error."
+}

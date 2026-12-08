@@ -1,16 +1,47 @@
+using System.Security.Claims;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+
+const int MaxTitleLength = 200;
+const int MaxDescriptionLength = 2000;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<TicketDb>(o => o.UseSqlite("Data Source=tickets.db"));
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddSingleton<SupportNotifier>();
+builder.Services.AddAuthentication(DemoHeaderAuthenticationHandler.SchemeName)
+    .AddScheme<AuthenticationSchemeOptions, DemoHeaderAuthenticationHandler>(
+        DemoHeaderAuthenticationHandler.SchemeName, _ => { });
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+builder.Services.AddProblemDetails(options =>
+{
+    // A missing ticket and an inaccessible ticket must produce identical responses.
+    options.CustomizeProblemDetails = context => context.ProblemDetails.Extensions.Remove("traceId");
+});
 
 var app = builder.Build();
 
-// Show full error details to make troubleshooting easier.
-app.UseDeveloperExceptionPage();
+app.UseExceptionHandler(new ExceptionHandlerOptions
+{
+    StatusCodeSelector = exception => exception is BadHttpRequestException badRequest
+        ? badRequest.StatusCode
+        : StatusCodes.Status500InternalServerError,
+    SuppressDiagnosticsCallback = _ => true,
+    ExceptionHandler = context =>
+    {
+        app.Logger.LogError("Request failed with status {StatusCode} (trace {TraceId}).",
+            context.Response.StatusCode, context.TraceIdentifier);
+        return WriteStatusProblem(context);
+    }
+});
+app.UseStatusCodePages(context => WriteStatusProblem(context.HttpContext));
+app.UseAuthentication();
+app.UseAuthorization();
 
 using (var scope = app.Services.CreateScope())
 {
@@ -30,35 +61,58 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
-app.MapPost("/tickets", async (Ticket ticket, HttpRequest request, TicketDb db, SupportNotifier notifier) =>
+app.MapPost("/tickets", async Task<Results<Created<TicketResponse>, ProblemHttpResult>> (
+    CreateTicketRequest? request, ClaimsPrincipal user, TicketDb db, SupportNotifier notifier,
+    CancellationToken cancellationToken) =>
 {
-    // Fill in defaults for anything the client did not send.
-    if (string.IsNullOrEmpty(ticket.OwnerId))
-        ticket.OwnerId = request.Headers["X-User-Id"].ToString();
-    if (ticket.CreatedAt == default)
-        ticket.CreatedAt = DateTime.UtcNow;
+    if (request?.Title is not { Length: <= MaxTitleLength } title ||
+        request.Description is not { Length: <= MaxDescriptionLength } description ||
+        string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(description))
+    {
+        return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid request");
+    }
 
+    var ticket = new Ticket
+    {
+        Title = title,
+        Description = description,
+        Status = TicketStatus.Open,
+        OwnerId = GetCallerId(user),
+        CreatedAt = DateTime.UtcNow
+    };
     db.Tickets.Add(ticket);
-    await db.SaveChangesAsync();
-    notifier.TicketCreated(ticket);
+    await db.SaveChangesAsync(cancellationToken);
+    notifier.TicketCreated(ticket.Id);
 
-    return Results.Created($"/tickets/{ticket.Id}", ticket);
+    return TypedResults.Created($"/tickets/{ticket.Id}", TicketResponse.FromTicket(ticket));
 });
 
-app.MapGet("/tickets/{id:int}", async (int id, TicketDb db) =>
-    await db.Tickets.FindAsync(id) is { } ticket ? Results.Ok(ticket) : Results.NotFound());
-
-app.MapGet("/tickets", async (HttpRequest request, TicketDb db) =>
+app.MapGet("/tickets/{id:int}", async Task<Results<Ok<TicketResponse>, NotFound>> (
+    int id, ClaimsPrincipal user, TicketDb db, CancellationToken cancellationToken) =>
 {
-    var userId = request.Headers["X-User-Id"].ToString();
-    var query = db.Tickets.AsQueryable();
-    if (!string.IsNullOrEmpty(userId))
-        query = query.Where(t => t.OwnerId == userId);
+    var userId = GetCallerId(user);
+    var ticket = await db.Tickets.AsNoTracking()
+        .SingleOrDefaultAsync(t => t.Id == id && t.OwnerId == userId, cancellationToken);
+    return ticket is null ? TypedResults.NotFound() : TypedResults.Ok(TicketResponse.FromTicket(ticket));
+});
 
-    return await query.OrderByDescending(t => t.CreatedAt).ToListAsync();
+app.MapGet("/tickets", async (ClaimsPrincipal user, TicketDb db, CancellationToken cancellationToken) =>
+{
+    var userId = GetCallerId(user);
+    return await db.Tickets.AsNoTracking().Where(t => t.OwnerId == userId)
+        .OrderByDescending(t => t.CreatedAt)
+        .Select(t => TicketResponse.FromTicket(t))
+        .ToListAsync(cancellationToken);
 });
 
 app.Run();
+
+static Task WriteStatusProblem(HttpContext context) =>
+    TypedResults.Problem(statusCode: context.Response.StatusCode).ExecuteAsync(context);
+
+static string GetCallerId(ClaimsPrincipal user) =>
+    user.FindFirstValue(ClaimTypes.NameIdentifier)
+    ?? throw new InvalidOperationException("The authenticated caller has no identifier.");
 
 public enum TicketStatus { Open, InProgress, Closed }
 
@@ -80,11 +134,11 @@ public class TicketDb(DbContextOptions<TicketDb> options) : DbContext(options)
 // Tells the support team about new tickets.
 public class SupportNotifier(IConfiguration config, ILogger<SupportNotifier> logger)
 {
-    private readonly string apiKey = config["Notifications:ApiKey"] ?? "";
+    private readonly bool apiKeyConfigured = !string.IsNullOrEmpty(config["Notifications:ApiKey"]);
 
     // Demo stub: a real implementation would call the notification service with the API key.
-    public void TicketCreated(Ticket ticket) =>
-        logger.LogInformation("Notification queued for ticket {TicketId} (API key configured: {Configured})", ticket.Id, apiKey.Length > 0);
+    public void TicketCreated(int ticketId) =>
+        logger.LogInformation("Notification queued for ticket {TicketId} (API key configured: {Configured})", ticketId, apiKeyConfigured);
 }
 
 public partial class Program { }

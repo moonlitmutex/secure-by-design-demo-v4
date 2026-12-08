@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>support-tickets-demo-51b7c672-f67b-46f0-9394-c433f7d9f875</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
