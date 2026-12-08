@@ -3,7 +3,8 @@
 | Field | Value |
 |---|---|
 | Type | Bug |
-| State | New |
+| State | Done |
+| Implemented by | OpenSpec change `patch-base-image` (archived 2026-12-07) |
 | Severity | 1 - Critical |
 | Area | Support Portal |
 | Iteration | Sprint 49 |
