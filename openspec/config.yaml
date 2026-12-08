@@ -1,0 +1,27 @@
+schema: spec-driven
+
+context: |
+  Stack: .NET 10 ASP.NET Core minimal API (src/SupportTickets), EF Core with SQLite,
+  xunit tests with WebApplicationFactory (tests/SupportTickets.Tests).
+  Work items are exported from Azure DevOps to docs/work-items/<id>-<title>.md. A change implements one work item:
+  read it first, and name the work item id in the proposal.
+  Caller identity is demo-only: the X-User-Id request header. Real authentication is out of scope.
+  The app runs in a container on port 8080 (src/SupportTickets/Dockerfile).
+
+rules:
+  proposal:
+    - >-
+      Include a "Security" section that answers these six questions from the current code and the feature:
+      1. Who may see or change each record?
+      2. What data is handled, and how sensitive is it?
+      3. What input is allowed (fields, sizes, formats), and what must the client never set?
+      4. What happens on failure (status codes, error bodies, logging)?
+      5. Which secrets are needed, and where are they stored?
+      6. Which new packages are needed, and why?
+    - Turn every answer into a requirement with WHEN/THEN scenarios, including abuse cases (another user's record, missing identity, extra or oversized fields, malformed input).
+    - Follow .github/copilot-instructions.md.
+    - Name the work item the change implements, and quote its acceptance criteria that the change covers.
+    - List what is out of scope, so the gaps are explicit.
+  tasks:
+    - Every security requirement has a task that writes a test that fails if the requirement is violated.
+    - The last task runs dotnet test, and EndpointAuthorizationTests must pass.

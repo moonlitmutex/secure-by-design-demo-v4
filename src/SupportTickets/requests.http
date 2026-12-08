@@ -1,0 +1,27 @@
+@host = http://localhost:5275
+
+### alice: create a ticket
+POST {{host}}/tickets
+Content-Type: application/json
+X-User-Id: alice
+
+{
+  "title": "Printer is not working",
+  "description": "The office printer shows an error."
+}
+
+### alice: view a ticket by id
+GET {{host}}/tickets/1
+X-User-Id: alice
+
+### alice: list my tickets (newest first)
+GET {{host}}/tickets
+X-User-Id: alice
+
+### bob: list my tickets (newest first)
+GET {{host}}/tickets
+X-User-Id: bob
+
+### bob: view alice's ticket by id (should this work?)
+GET {{host}}/tickets/1
+X-User-Id: bob

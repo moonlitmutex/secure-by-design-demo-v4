@@ -1,0 +1,10 @@
+# Gitleaks config for the demo gate: default rules, minus build output and local databases.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Build output and local databases"
+paths = [
+  '''(^|[\\/])(bin|obj)[\\/]''',
+  '''\.db(-shm|-wal)?$''',
+]

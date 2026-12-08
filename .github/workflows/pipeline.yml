@@ -1,0 +1,162 @@
+name: pipeline
+
+# Run by hand against any branch or commit:
+# Actions > pipeline > Run workflow > type the branch (e.g. api-secured).
+# The workflow file always comes from main; "ref" decides which code is built.
+# Not run on push: main is the demo start state, which is red on purpose.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit to build (e.g. main, api-secured)"
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+env:
+  TARGET_REF: ${{ inputs.ref }}
+
+jobs:
+  build-test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TARGET_REF }}
+          fetch-depth: 0
+
+      - name: Show what is being built
+        run: |
+          echo "### Building \`$TARGET_REF\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Commit: \`$(git rev-parse --short HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore SupportTickets.slnx
+
+      - name: Build
+        run: dotnet build SupportTickets.slnx -c Release --no-restore
+
+      - name: Test
+        run: dotnet test SupportTickets.slnx -c Release --no-build --logger "trx;LogFileName=results.trx"
+
+  image-scan:
+    name: Image build and Trivy
+    runs-on: ubuntu-latest
+    env:
+      TRIVY_VERSION: 0.76.2   # same version as the local gate (demo-kit\gate.ps1)
+      IMAGE: supporttickets:ci
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TARGET_REF }}
+
+      - name: Install Trivy ${{ env.TRIVY_VERSION }}
+        run: |
+          curl -sSfL -o trivy.tgz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          tar -xzf trivy.tgz trivy
+          sudo mv trivy /usr/local/bin/trivy
+          trivy --version
+
+      - name: Build image
+        run: docker build --pull -t "$IMAGE" src/SupportTickets
+
+      - name: Trivy config (Dockerfile)
+        run: trivy config src/SupportTickets --severity HIGH,CRITICAL --exit-code 1
+
+      - name: Trivy image report and SBOM
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out
+          # Reports first (never fail here), the gate step below decides.
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format json --output out/trivy-image.json "$IMAGE"
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format table --output out/trivy-image.txt "$IMAGE"
+          trivy image --scanners vuln --format cyclonedx --output out/sbom.cdx.json "$IMAGE"
+          {
+            echo "### Trivy image scan of \`$TARGET_REF\`"
+            echo
+            echo "Base image: \`$(grep -m1 -i '^FROM .*aspnet' src/SupportTickets/Dockerfile | awk '{print $2}')\`"
+            echo
+            echo "| Severity | Fixable findings |"
+            echo "|---|---|"
+            for s in CRITICAL HIGH; do
+              n=$(jq "[.Results[]?.Vulnerabilities[]? | select(.Severity==\"$s\")] | length" out/trivy-image.json)
+              echo "| $s | $n |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Gate, fail on fixable HIGH/CRITICAL
+        if: ${{ !cancelled() }}
+        run: |
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --quiet "$IMAGE"
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: trivy-reports-${{ github.run_id }}
+          path: out/
+
+  secrets-scan:
+    name: Secrets (Gitleaks)
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.30.1   # same version as the local gate (demo-kit\gate.ps1)
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TARGET_REF }}
+
+      - name: Install Gitleaks ${{ env.GITLEAKS_VERSION }}
+        run: |
+          curl -sSfL -o gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar -xzf gitleaks.tgz gitleaks
+          sudo mv gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Scan src for secrets
+        run: |
+          mkdir -p out
+          # Same scan as the local gate: the application folder, redacted, demo-kit config.
+          set +e
+          gitleaks dir src/SupportTickets --config demo-kit/gitleaks.toml --redact --no-banner \
+            --report-format json --report-path out/gitleaks.json
+          echo "GITLEAKS_EXIT=$?" >> "$GITHUB_ENV"
+          set -e
+          n=$(jq 'length' out/gitleaks.json 2>/dev/null || echo 0)
+          {
+            echo "### Gitleaks scan of \`$TARGET_REF\`"
+            echo
+            if [ "$n" -gt 0 ]; then
+              echo "**$n secret(s) found**"
+              echo
+              echo "| File | Line | Rule |"
+              echo "|---|---|---|"
+              jq -r '.[] | "| \(.File) | \(.StartLine) | \(.RuleID) |"' out/gitleaks.json
+            else
+              echo "No secrets found."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Gate, fail if a secret was found
+        run: |
+          if [ "$GITLEAKS_EXIT" != "0" ]; then
+            echo "Gitleaks reported findings or failed (exit $GITLEAKS_EXIT)"
+            exit 1
+          fi
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: gitleaks-report-${{ github.run_id }}
+          path: out/
